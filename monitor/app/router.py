@@ -3,6 +3,7 @@ Monitor router — SSE stream that slides a window across the signal,
 runs the chosen model on each window, and streams results back.
 """
 import json
+from pathlib import Path
 import logging
 import time
 import traceback
@@ -18,13 +19,12 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 # ── Config ────────────────────────────────────────────────────────────────────
-BASE = r"D:\Capstone\models\ONNX\CNN"
+BASE = Path(__file__).resolve().parents[2] / "models" / "ONNX" / "CNN"
 FS   = 12000
 WIN  = 2048
 HOP  = 2048   # non-overlapping — matches cwru_inference overlap=0
 
-USE_INT8 = False
-_SUFFIX  = "best_model_int8.onnx"# if USE_INT8 else "best_model_fp32.onnx"
+_SUFFIX = "best_model_int8.onnx"
 
 MODEL_PATHS = {
     "MobileNetV4": {
@@ -98,28 +98,23 @@ def _load_mat(path: str):
     if sig is None:
         keys = [k for k in mat if not k.startswith("__")]
         raise ValueError(f"No DE_time key found in {path}. Keys: {keys}")
+    if sig.ndim != 1 or (gt is not None and gt.shape != sig.shape):
+        raise ValueError("Expected a signal vector and one label per sample when provided.")
+    if "Normal" in path:
+        from scipy.signal import resample_poly
+        sig = resample_poly(sig, up=1, down=4)
+        if gt is not None:
+            # Filtering categorical IDs can invent intermediate fault classes.
+            gt = gt[::4]
     return sig, gt
 
-# ── Ground truth → window labels ─────────────────────────────────────────────
-def _gt_window_labels(gt_samples: np.ndarray, total_windows: int) -> list:
-    """
-    Derive one ground truth label per window by majority vote over the
-    WIN samples that window covers.
-    gt_samples: int array, same length as signal, values 0–3.
-    """
-    labels = []
-    for i in range(total_windows):
-        start = i * HOP
-        end   = start + WIN
-        chunk = gt_samples[start:min(end, len(gt_samples))]
-        if len(chunk) == 0:
-            labels.append(0)
-        else:
-            counts = np.bincount(chunk, minlength=4)
-            labels.append(int(np.argmax(counts)))
-    return labels
 
-# ── SSE helper ────────────────────────────────────────────────────────────────
+def _window_label(gt, start):
+    if gt is None:
+        return None
+    return int(np.bincount(gt[start:start + WIN], minlength=4).argmax())
+
+
 def _sse(event: str, data: dict) -> str:
     payload = json.dumps(data, ensure_ascii=False).replace("\n", " ")
     return f"event: {event}\ndata: {payload}\n\n"
@@ -135,13 +130,6 @@ class MonitorRequest(BaseModel):
 @router.post("/signal-info")
 def signal_info(req: MonitorRequest):
     sig, gt = _load_mat(req.signal_path)
-    if "Normal" in req.signal_path:
-        from scipy.signal import resample_poly
-        sig = resample_poly(sig, up=1, down=4)
-        if gt is not None:
-            gt = resample_poly(gt.astype(float), up=1, down=4)
-            gt = np.round(gt).astype(int)
-
     total_windows = max(0, (len(sig) - WIN) // HOP + 1)
     duration      = len(sig) / FS
 
@@ -152,7 +140,7 @@ def signal_info(req: MonitorRequest):
     # Pre-compute ground truth window labels if available
     gt_window_labels = None
     if gt is not None:
-        gt_window_labels = _gt_window_labels(gt, total_windows)
+        gt_window_labels = [_window_label(gt, i * HOP) for i in range(total_windows)]
 
     return {
         "n_samples":         int(len(sig)),
@@ -173,21 +161,16 @@ def monitor_stream(req: MonitorRequest):
     def generate():
         try:
             sig, gt = _load_mat(req.signal_path)
-            if "Normal" in req.signal_path:
-                from scipy.signal import resample_poly
-                sig = resample_poly(sig, up=1, down=4)
-                if gt is not None:
-                    gt_arr = resample_poly(gt.astype(float), up=1, down=4)
-                    gt = np.round(gt_arr).astype(int)
-
-            n             = len(sig)
+            n = len(sig)
             total_windows = max(0, (n - WIN) // HOP + 1)
-            gt_labels     = _gt_window_labels(gt, total_windows) if gt is not None else None
+            if not total_windows:
+                raise ValueError(f"Signal must contain at least {WIN:,} samples after resampling.")
 
             model = _get_model(MODEL_PATHS[req.model_name][req.transform])
             threshold = float(req.threshold)  # e.g. 80.0
 
             yield _sse("meta", {
+                "fs": FS, "win": WIN, "hop": HOP,
                 "total_windows":    total_windows,
                 "n_samples":        n,
                 "duration_s":       round(n / FS, 3),
@@ -202,8 +185,6 @@ def monitor_stream(req: MonitorRequest):
 
                 # ── Preprocessing (CWT / STFT) ────────────────────────────
                 x, preproc_ms = _to_image(window, req.transform)
-                logger.info("[infer] window[%d] shape=%s min=%.4f max=%.4f mean=%.4f",
-                            i, x.shape, float(x.min()), float(x.max()), float(x.mean()))
 
                 # ── Model inference ───────────────────────────────────────
                 t1       = time.perf_counter()
@@ -218,9 +199,10 @@ def monitor_stream(req: MonitorRequest):
                 label = raw_label if confidence >= threshold else 0
 
                 # ── Ground truth for this window ──────────────────────────
-                gt_label = gt_labels[i] if gt_labels is not None else None
+                gt_label = _window_label(gt, start)
 
                 yield _sse("window", {
+                    "samples": window.astype(np.float32).ravel().tolist(),
                     "window_idx":   i,
                     "total":        total_windows,
                     "start_sample": start,

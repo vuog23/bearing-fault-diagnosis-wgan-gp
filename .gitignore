@@ -1,10 +1,23 @@
-dataset/
-gif/
-
-models/**/*.pth
-models/**/*.pt
-models/**/*.onnx
-
-__pycache__/
-
+# Local recordings and generated media
+/dataset/
+/data/
+/gif/
 *.gif
+
+# Model weights and exports
+/models/**/*.pth
+/models/**/*.pt
+/models/**/*.onnx
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.pytest_cache/
+
+# Local configuration
+.env
+.env.*
+!.env.example

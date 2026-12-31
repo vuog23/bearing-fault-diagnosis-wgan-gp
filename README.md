@@ -1,186 +1,111 @@
-# Rolling Bearing Fault Diagnosis under Data Imbalance using WGAN-GP Data Augmentation and Concise CNN
+# Rolling bearing fault diagnosis with WGAN-GP and compact CNNs
 
-**WGAN-GP · CWT · STFT · MobileNetV4 · GhostNetV3 · TinyNetD · EdgeNeXtXXS · ONNX INT8**
+This graduation thesis investigates how synthetic training images can help classify bearing faults when some operating conditions have fewer examples than others. The pipeline converts vibration signals from the Case Western Reserve University (CWRU) bearing dataset into time-frequency images, augments underrepresented classes with WGAN-GP, and compares four compact CNNs on two image representations.
 
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)	](https://www.python.org/)[![PyTorch](https://img.shields.io/badge/PyTorch-2.x-EE4C2C?logo=pytorch&logoColor=white)	](https://pytorch.org/)[![ONNX](https://img.shields.io/badge/ONNX-INT8-005CED?logo=onnx&logoColor=white)	](https://onnxruntime.ai/)[![FastAPI](https://img.shields.io/badge/FastAPI-0.121-009688?logo=fastapi&logoColor=white)	](https://fastapi.tiangolo.com/)![PyWavelets](https://img.shields.io/badge/PyWavelets-1.7.0-005CED?logo=pywavelets&logoColor=white)	![SciPy](https://img.shields.io/badge/SciPy-1.17-005CED?logo=scipy&logoColor=white)
+**TinyNet_d with CWT scalograms achieved the highest reported accuracy (96.4%).** On STFT spectrograms, GhostNetV3 led with 93.2% accuracy. GhostNetV3 was the only model whose accuracy increased when switching from scalograms to spectrograms.
 
----
+[Results](#classification-results) · [Run the monitor](#run-the-monitor) · [Training workflow](#training-workflow)
 
-## Overview
+## From vibration to fault class
 
-This project implements an end-to-end predictive maintenance pipeline designed to mitigate the **class-imbalance** inherent in the CWRU Bearing Dataset. By leveraging  **Wasserstein GAN with Gradient Penalty (WGAN-GP)** , the system synthesizes high-fidelity training data to ensure minority fault classes are robustly represented, significantly improving classifier generalization. To extract deep discriminative features, raw 1D vibration signals are transformed into 2D time-frequency representations using **Scalograms (CWT)** and  **Spectrograms (STFT)** . The framework evaluates four lightweight CNN architectures optimized for industrial edge deployment; these models are compressed via **INT8 quantization** and exported to the **ONNX** format to achieve high-throughput, low-latency inference. The final deployment features a **real-time sliding-window monitor** and a web-based UI, enabling continuous health monitoring and instantaneous fault detection in rotating machinery.
+The system classifies each 2,048-sample window as **normal (0)**, **outer race fault (1)**, **inner race fault (2)**, or **ball fault (3)**. At 12 kHz, one window covers approximately 171 ms.
 
----
+Each window is standardized and converted to a 128 × 128 grayscale image. Both transforms use log-scaled magnitude and min–max normalization.
 
-## Dataset — CWRU Bearing
+| Input | Transform | Parameters |
+| --- | --- | --- |
+| Scalogram | Continuous wavelet transform (CWT) | Morlet wavelet, scales 1–128 |
+| Spectrogram | Short-time Fourier transform (STFT) | Hann window, 256 samples, 128-sample overlap |
 
-|      Class      | Label |      Description      |
-| :--------------: | :---: | :-------------------: |
-|      Normal      |   0   |   Healthy Condition   |
-| Outer Race Fault |   1   |   Outer Race Fault   |
-| Inner Race Fault |   2   |   Inner Race Fault   |
-|    Ball Fault    |   3   | Rolling Element Fault |
+The STFT overlap applies inside each image. The monitor advances by 2,048 samples between predictions, so consecutive classification windows do not overlap.
 
-- Sampling rate: **12,000 Hz**
-- Window size: **2,048 samples** (≈ 171 ms per segment)
-- Each window is converted to a **128 × 128** grayscale image
+## Training workflow
 
----
+![WGAN-GP training workflow from bearing vibration signals to augmented training data](image/diagram.png)
 
-## Signal-to-Image Transforms
+The generator maps a 256-dimensional noise vector to a synthetic time-frequency image. The critic scores real and generated images. Training uses five critic updates per generator update and a gradient penalty weight of 10. Generated minority-class images are combined with real training images before CNN training.
 
-### Scalogram — Continuous Wavelet Transform (CWT)
+![Generator, critic, upsampling and residual downsampling blocks](image/architecture.png)
 
-```
-Signal → z-score normalize → pywt.cwt (Morlet, scales 1–128)
-       → log1p magnitude → min-max normalize → 128×128 image
-```
+### Generated image quality
 
-### Spectrogram — Short-Time Fourier Transform (STFT)
+The figures track Fréchet Inception Distance (FID) and Kernel Inception Distance (KID) during training. The first two plots show the distances between real and generated image features. The third shows the standard deviation of the KID estimates.
 
-```
-Signal → z-score normalize → scipy.signal.stft (Hann, nperseg=256, noverlap=128)
-       → log1p magnitude → min-max normalize → 128×128 image
-```
+**CWT scalograms**
 
----
+![Scalogram WGAN-GP training curves for FID, mean KID and KID standard deviation](image/scalogram_wgangp_result.png)
 
-## WGAN-GP Architecture
+**STFT spectrograms**
 
-![1776870103005](image/README/1776870103005.png)
+![Spectrogram WGAN-GP training curves for FID, mean KID and KID standard deviation](image/spectrogram_wgangp_result.png)
 
----
+## Classification results
 
-## WGAN-GP
+The following tables reproduce Tables 7 and 8 from the thesis. Bold values mark the best result in each column for that input. All scores are reported on a 0–1 scale. The monitor lists TinyNet_d as TinyNetD.
 
-| Hyperparameter                       | Value                                    |
-| ------------------------------------ | ---------------------------------------- |
-| Gradient penalty weight (λ)         | 10                                       |
-| Critic iterations per generator step | 5                                        |
-| GAN evaluation metric                | FID, KID                                 |
-| Output                               | Synthetic scalogram / spectrogram images |
+### Table 7. CWT scalograms
 
----
+| Model | Accuracy | Precision | Recall | F1 | AUC | Cohen’s κ | MCC |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| EdgeNeXt-XXS | 0.873 | 0.918 | 0.873 | 0.871 | 0.978 | 0.810 | 0.825 |
+| GhostNetV3 | 0.919 | 0.957 | 0.920 | 0.930 | 0.984 | 0.879 | 0.887 |
+| MobileNetV4 | 0.954 | 0.965 | 0.958 | 0.960 | 0.998 | 0.931 | 0.933 |
+| **TinyNet_d** | **0.964** | **0.969** | **0.962** | **0.964** | **0.999** | **0.947** | **0.948** |
 
-## CNN Models
+### Table 8. STFT spectrograms
 
-Eight model variants are produced — each of the four architectures trained on both preprocessing types:
+| Model | Accuracy | Precision | Recall | F1 | AUC | Cohen’s κ | MCC |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| EdgeNeXt-XXS | 0.798 | 0.820 | 0.819 | 0.819 | 0.950 | 0.704 | 0.705 |
+| **GhostNetV3** | **0.932** | **0.949** | **0.934** | **0.941** | **0.991** | **0.900** | **0.901** |
+| MobileNetV4 | 0.872 | 0.896 | 0.878 | 0.878 | 0.970 | 0.809 | 0.816 |
+| TinyNet_d | 0.863 | 0.893 | 0.861 | 0.861 | 0.957 | 0.795 | 0.807 |
 
-| Architecture | Preprocessing | Format    |
-| ------------ | ------------- | --------- |
-| MobileNetV4  | Scalogram     | ONNX INT8 |
-| MobileNetV4  | Spectrogram   | ONNX INT8 |
-| GhostNetV3   | Scalogram     | ONNX INT8 |
-| GhostNetV3   | Spectrogram   | ONNX INT8 |
-| TinyNetD     | Scalogram     | ONNX INT8 |
-| TinyNetD     | Spectrogram   | ONNX INT8 |
-| EdgeNeXtXXS  | Scalogram     | ONNX INT8 |
-| EdgeNeXtXXS  | Spectrogram   | ONNX INT8 |
+TinyNet_d showed the largest accuracy difference between inputs, gaining **10.1 percentage points** with scalograms. GhostNetV3 gained **1.3 percentage points** with spectrograms. The tables compare model and transform combinations. Measuring the contribution of augmentation separately requires results from a matching run trained on real data alone.
 
-### Training Features
+## Run the monitor
 
-- Mixed-precision training (AMP) with gradient clipping
-- Early stopping with patience = 10 epochs
-- Learning rate scheduling using Cosine Annealing
-- Full academic evaluation suite:
+![Vibration monitor showing the raw waveform, STFT spectrogram, prediction and ground-truth tracks, session summary and fault transitions](image/monitor-demo.png)
 
-| Metric                  | Description                      |
-| ----------------------- | -------------------------------- |
-| Accuracy                | Overall classification accuracy  |
-| Precision / Recall / F1 | Macro-averaged                   |
-| AUC-ROC                 | One-vs-rest, macro               |
-| Cohen's κ              | Agreement beyond chance          |
-| MCC                     | Matthews Correlation Coefficient |
+*Synthetic demo of 48 windows with simulated predictions and timings. Two misclassified windows give 46/48 correct (95.8%). The classification tables above report the thesis results.*
 
----
+The FastAPI app streams predictions from a local MATLAB recording using ONNX Runtime. Run the following commands in PowerShell from the repository root with Python 3.12 and uv installed.
 
-## Real-Time Monitor
+~~~powershell
+uv venv --python 3.12
+uv pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn monitor.app.main:app --reload --port 8000
+~~~
 
-The monitor streams sliding-window predictions over a MATLAB `.mat` signal file, displaying results live in the browser.
+If the project environment is already set up, run just the last command. Open [the dashboard](http://127.0.0.1:8000).
 
-**Launch:**
+### Required files
 
-```bash
-uvicorn monitor.app.main:app --reload --port 8000
-```
+- **Recording.** Enter the full path to a local .mat file on the server. The drive-end signal key must contain `DE_time`. Optional sample-level labels use a key containing `ground_truth` or `groud_truth`. The loader downsamples recordings whose path contains `Normal` by a factor of four, so check the path when using custom recordings.
+- **Classifier.** Place the INT8 model for the selected transform and network under `models/ONNX/CNN/<TRANSFORM>/<MODEL>/best_model_int8.onnx`. For example, TinyNetD with CWT uses `models/ONNX/CNN/SCALOGRAM/TinyNetD/best_model_int8.onnx`. See the [model path mapping](monitor/app/router.py) for all eight combinations.
 
-Then open [http://127.0.0.1:8000](http://127.0.0.1:8000).
+Select a transform and model, set the confidence threshold, and click **Start monitor**. The default threshold is 80%. When confidence falls below the threshold, the monitor assigns the window to Normal. This affects the fault counts, event log and session accuracy.
 
-### UI Features
+### Reading a session
 
-![1776872221284](image/README/1776872221284.png)
+| Panel | What it shows |
+| --- | --- |
+| Raw signal | The latest 2,048 vibration samples plotted against time within the window. |
+| Time-frequency domain | A browser-computed CWT scalogram or STFT spectrogram from the same samples. The vertical axis spans 0–6,000 Hz. Purple indicates low magnitude and yellow marks the window peak. |
+| Window classification | Recent predictions and an optional ground-truth track. Each reference label comes from the majority class in that window. |
+| Session summary | Normal and fault counts, average preprocessing and inference times, live accuracy and misclassified window count. |
+| Impulse detection | The initial prediction and each subsequent class change, with window start time, class, confidence, preprocessing time and inference time. |
 
-| Panel              | Description                                                            |
-| ------------------ | ---------------------------------------------------------------------- |
-| Raw Signal         | Time-domain waveform plot                                              |
-| Prediction Bar     | Per-window predicted class, color-coded                                |
-| Ground Truth Bar   | True labels (when available in `.mat`)                               |
-| Session Summary    | Normal count, Fault count, Avg preproc time, Avg model time            |
-| Prediction History | Scrollable log — timestamp, label, confidence %, preproc ms, model ms |
+Accuracy is the fraction of labeled windows whose final prediction matches the reference class. Repeated predictions count toward the summary even when the event log skips them. Accuracy and misclassifications display a dash when no labels are available.
 
-### Inference Settings
+## Repository guide
 
-| Setting              | Options                                                                   |
-| -------------------- | ------------------------------------------------------------------------- |
-| Transform            | Scalogram (CWT) · Spectrogram (STFT)                                     |
-| Model                | MobileNetV4 · GhostNetV3 · TinyNetD · EdgeNeXtXXS                      |
-| Confidence Threshold | 0 – 100 % (default 80%) — low-confidence windows fall back to*Normal* |
-| Ground Truth Bar     | Toggle visibility                                                         |
+| Location | Contents |
+| --- | --- |
+| [monitor/](monitor/) | FastAPI routes, browser dashboard and live signal visualization |
+| [notebooks/](notebooks/) | Exploratory analysis, data preparation, augmentation, classifier training and ONNX export |
+| [src/](src/) | Signal processing, model definitions, training and evaluation code |
+| [image/](image/) | Architecture diagrams and WGAN-GP training figures |
+| [requirements.txt](requirements.txt) | Monitor dependencies |
 
-## Project Structure
-
-```
-Repository/
-├── src/
-│   ├── data/               # CWRU loader, dataset classes, test-case generator
-│   ├── features/
-│   │   ├── scalogram.py    # CWT → 128×128 image
-│   │   └── spectrogram.py  # STFT → 128×128 image
-│   ├── models/
-│   │   ├── architecture/   # WGAN-GP Generator & Discriminator, CNN backbones
-│   │   └── onnx/           # ONNX inference wrapper
-│   ├── training/
-│   │   ├── trainer_wgan_gp.py      # WGAN-GP trainer (FID/KID eval, GIF export)
-│   │   └── trainer_classifier.py   # CNN trainer (AMP, early stopping, plots)
-│   ├── evaluation/         # FID, KID metrics
-│   └── utils/
-├── monitor/
-│   └── app/
-│       ├── main.py         # FastAPI app entry point
-│       ├── router.py       # SSE stream, sliding-window inference
-│       └── static/         # index.html + monitor.js (web UI)
-├── dataset/
-│   ├── processed/          # Scalogram & Spectrogram .pt tensors (train/val/test)
-│   └── generated/          # WGAN-GP synthetic .pt tensors per class
-├── models/
-│   └── ONNX/CNN/           # Exported ONNX INT8 models (SCALOGRAM / SPECTROGRAM)
-├── notebooks/              # Experiment notebooks
-└── requirements.txt
-```
-
----
-
-## Installation
-
-```bash
-pip install -r requirements.txt
-```
-
-**Dependencies:**
-
-| Package     | Version |
-| ----------- | ------- |
-| fastapi     | 0.121.1 |
-| uvicorn     | latest  |
-| onnxruntime | 1.24.4  |
-| numpy       | 2.4.4   |
-| scipy       | 1.17.1  |
-| pywavelets  | 1.7.0   |
-| pydantic    | 2.12.4  |
-| pillow      | 12.1.1  |
-
----
-
-## Notebooks
-
-Jupyter notebooks covering the full workflow — preprocessing, WGAN-GP training, CNN training, ONNX export — are available in the [`notebooks/`](notebooks/) directory.
+The training notebooks also require PyTorch and their experiment-specific dependencies. Recordings and exported model weights are stored locally and excluded from version control.
